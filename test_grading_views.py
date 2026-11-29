@@ -5,6 +5,7 @@ from grading_views import (
     completion_status,
     indexed_pages,
     lesson_sort_key,
+    planned_batches,
     required_questions,
     unit_number,
 )
@@ -51,3 +52,39 @@ def test_indexed_pages_preserve_scan_and_page_order():
     scans = [{"id": "a"}, {"id": "b"}]
     matches = {"a": [Match(0, "A"), Match(1, None)], "b": [Match(0, "B")]}
     assert indexed_pages(scans, matches) == [(0, 0, "A"), (0, 1, None), (1, 0, "B")]
+
+
+def test_scheduled_tickets_appear_without_scans_and_use_side_names():
+    schedule = pd.DataFrame({"lesson": ["4.1 Slope", "4.13 Graphing Inequalities"]})
+    questions = pd.DataFrame(columns=["exit_ticket"])
+    keys = [
+        {"name": "4.13 Exit Ticket - Front Side Answer Key.pdf"},
+        {"name": "4.13 Exit Ticket - Back Side Answer Key.pdf"},
+    ]
+    batches = planned_batches([], questions, schedule, keys)
+    assert [batch["name"] for batch in batches] == [
+        "4.1 Exit Ticket", "4.13 Exit Ticket - Back Side",
+        "4.13 Exit Ticket - Front Side",
+    ]
+    assert all(batch["files"] == () for batch in batches)
+
+
+def test_existing_scan_is_not_duplicated_by_schedule():
+    scan = {"name": "4.1 Exit Ticket", "id": "uploaded", "files": (("pdf", "1", "20"),)}
+    batches = planned_batches(
+        [scan], pd.DataFrame(columns=["exit_ticket"]),
+        pd.DataFrame({"lesson": ["4.1 Slope"]}), [],
+    )
+    assert batches == [scan]
+
+
+def test_side_specific_keys_do_not_add_a_duplicate_base_ticket():
+    questions = pd.DataFrame({"exit_ticket": ["3.1 Exit Ticket"]})
+    schedule = pd.DataFrame({"lesson": ["3.1 Intro"]})
+    keys = [
+        {"name": "3.1 Exit Ticket - Front Side Answer Key.pdf"},
+        {"name": "3.1 Exit Ticket - Back Side Answer Key.pdf"},
+    ]
+    batches = planned_batches([], questions, schedule, keys)
+    assert len(batches) == 2
+    assert all("Side" in batch["name"] for batch in batches)

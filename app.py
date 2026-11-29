@@ -10,7 +10,8 @@ from google.auth.transport.requests import AuthorizedSession
 import gspread
 from drive_batches import PDF_MIME, combine_pdfs, list_batches, list_children
 from grading_views import (
-    completion_lists, indexed_pages, lesson_sort_key, required_questions, unit_number,
+    completion_lists, indexed_pages, lesson_sort_key, planned_batches,
+    required_questions, unit_number,
 )
 
 from grader import (
@@ -42,7 +43,7 @@ NON_TEST_PRACTICE_LESSONS = frozenset({"2.10"})
 
 
 def is_gradable_ticket(name: str) -> bool:
-    """Do not show practice-only lessons in the grading interface."""
+    """Keep practice-only lessons out of every grading view."""
     return lesson_number(name) not in NON_TEST_PRACTICE_LESSONS
 
 
@@ -73,6 +74,39 @@ def completion_status(grades, students, required, uploaded_students):
     graded, still_to_grade = completion_lists(grades, uploaded, required)
     missing = sorted(set(students) - uploaded_students)
     return graded, still_to_grade, missing
+
+
+def placeholder_index(student: str, all_students: list[str]) -> int:
+    """Stable, non-PDF page index for a student who has no uploaded page."""
+    return -all_students.index(student) - 1
+
+
+def is_uploaded_page(index: int) -> bool:
+    return index >= 0
+
+
+def reconcile_placeholder_pages(
+    page_students: dict[int, str | None], expected_students: list[str],
+    all_students: list[str],
+) -> dict[int, str | None]:
+    """Give one virtual page only to students without a real assigned page."""
+    actual = {
+        index: student for index, student in page_students.items()
+        if is_uploaded_page(index)
+    }
+    uploaded = {student for student in actual.values() if student}
+    actual.update({
+        placeholder_index(student, all_students): student
+        for student in expected_students if student not in uploaded
+    })
+    return actual
+
+
+def show_missing_work_page() -> None:
+    st.markdown(
+        '<div class="missing-work-page">This student’s work has not been uploaded yet.</div>',
+        unsafe_allow_html=True,
+    )
 
 
 st.set_page_config(page_title="Exit Ticket Grader", page_icon="📝", layout="wide")
@@ -115,6 +149,19 @@ st.markdown(
         color: rgba(128, 128, 128, 0.9);
         font-size: 0.72rem;
         text-align: center;
+    }
+    .missing-work-page {
+        min-height: 28rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        border: 1px solid rgba(128, 128, 128, 0.3);
+        border-radius: 0.45rem;
+        background: white;
+        color: #4b5563;
+        font-size: 1.1rem;
+        padding: 2rem;
     }
     @media (max-width: 640px) {
         .block-container {
@@ -355,6 +402,11 @@ def indexed_batch_matches(scan: dict, students: tuple[str, ...], file_index=None
 
 def prepare_scan_index(scans_to_prepare: list[dict], students: tuple[str, ...]):
     """Use the sheet index; backfill at most four missing pages per rerun."""
+    virtual = {scan["id"]: [] for scan in scans_to_prepare if not scan["files"]}
+    scans_to_prepare = [scan for scan in scans_to_prepare if scan["files"]]
+    if not scans_to_prepare:
+        st.session_state.setdefault("scan_name_index", {}).update(virtual)
+        return virtual
     try:
         persistent = load_persistent_scan_index()
     except (gspread.exceptions.APIError, gspread.exceptions.WorksheetNotFound, ValueError) as exc:
@@ -407,6 +459,7 @@ def prepare_scan_index(scans_to_prepare: list[dict], students: tuple[str, ...]):
             indexed[scan["id"]] = indexed_batch_matches(
                 scan, students, file_index
             )
+        indexed.update(virtual)
         st.session_state.scan_name_index = indexed
         return indexed
 
@@ -440,7 +493,10 @@ def prepare_scan_index(scans_to_prepare: list[dict], students: tuple[str, ...]):
         st.session_state.scan_name_index = indexed
         if scan_number < len(scans_to_prepare):
             st.rerun()
-    return {scan["id"]: indexed[scan["id"]] for scan in scans_to_prepare}
+    result = {scan["id"]: indexed[scan["id"]] for scan in scans_to_prepare}
+    result.update(virtual)
+    indexed.update(virtual)
+    return result
 
 
 def save_rows(
@@ -575,7 +631,7 @@ def initialize_batch(
     manual_grading,
     existing_scores,
 ):
-    matches = st.session_state["scan_name_index"][scan["id"]]
+    matches = st.session_state["scan_name_index"].get(scan["id"], [])
     st.session_state.batch_key = (scan["id"], roster_scope)
     st.session_state.page_position = 0
     st.session_state.page_students = {
@@ -586,6 +642,13 @@ def initialize_batch(
         key = (scan["id"], page_index)
         if key in overrides:
             st.session_state.page_students[page_index] = overrides[key]
+    st.session_state.page_students = reconcile_placeholder_pages(
+        st.session_state.page_students, expected_students, all_students,
+    )
+    uploaded_students = {
+        student for index, student in st.session_state.page_students.items()
+        if is_uploaded_page(index) and student
+    }
     st.session_state.page_confidence = {
         match.page_index: match.confidence for match in matches
     }
@@ -617,6 +680,10 @@ def initialize_batch(
             # Unmatched pages may be Extra copies assigned during grading.
             if match.student is None or match.student in expected_set
         ]
+    st.session_state.visible_page_indices.extend(
+        placeholder_index(student, all_students)
+        for student in expected_students if student not in uploaded_students
+    )
 
 
 BATCH_STATE_FIELDS = (
@@ -650,7 +717,7 @@ def activate_batch(scan, roster_scope, all_students, expected_students,
 
 st.title("📝 Exit Ticket Grader")
 st.caption(
-    "Review scanned work. In exit-ticket view, scroll through every page and save the batch at once."
+    "Grade scheduled exit tickets before or after scans arrive. In exit-ticket view, scroll through students and save the batch at once."
 )
 
 try:
@@ -659,10 +726,19 @@ try:
     exit_ticket_dates_df = load_sheet("exit_ticket_dates")
     scores_df = load_sheet("exit_ticket_scores")
     _, drive = google_clients()
-    scans = [scan for scan in list_batches(drive, INCOMING_FOLDER_ID)
-             if is_gradable_ticket(scan["name"])]
-    answer_keys = [key for key in list_pdfs(ANSWER_KEY_FOLDER_ID)
-                   if is_gradable_ticket(key["name"])]
+    uploaded_batches = [
+        scan for scan in list_batches(drive, INCOMING_FOLDER_ID)
+        if is_gradable_ticket(scan["name"])
+    ]
+    answer_keys = [
+        key for key in list_pdfs(ANSWER_KEY_FOLDER_ID)
+        if is_gradable_ticket(key["name"])
+    ]
+    scans = [
+        scan for scan in planned_batches(
+            uploaded_batches, questions_df, exit_ticket_dates_df, answer_keys,
+        ) if is_gradable_ticket(scan["name"])
+    ]
 except Exception as exc:
     st.error("Google Drive or the grading spreadsheet could not be reached.")
     st.caption(f"Connection detail: {exc}")
@@ -672,7 +748,7 @@ if students_df.empty or not {"student", "period"}.issubset(students_df.columns):
     st.error("The students tab needs student and period columns.")
     st.stop()
 if not scans:
-    st.info("No PDFs were found in the exit-ticket folders in Incoming Scans.")
+    st.info("No scheduled exit tickets or uploaded PDFs were found.")
     st.stop()
 if not {"lesson", "exit_ticket_date"}.issubset(exit_ticket_dates_df.columns):
     st.error("The exit_ticket_dates tab needs lesson and exit_ticket_date columns.")
@@ -745,20 +821,21 @@ elif view_mode == "By student":
         for scan_index, page_index, detected in all_pages
         if page_student(scan_index, page_index, detected) == student_choice
     ]
+    navigation_pages.extend(
+        (index, placeholder_index(student_choice, all_students))
+        for index, scan in enumerate(scans)
+        if not any(
+            page_student(index, match.page_index, match.student) == student_choice
+            for match in matches_by_scan.get(scan["id"], [])
+        )
+    )
     navigation_key = f"student_position_{roster_scope}_{student_choice}"
     if not navigation_pages:
-        st.info("No scanned page is assigned to this student yet. An Extra page can be assigned in the exit-ticket view.")
+        st.info("No scheduled exit tickets are available for this student yet.")
         st.stop()
 else:
-    configured_names = (
-        [name for name in questions_df["exit_ticket"].dropna().astype(str).unique()
-         if is_gradable_ticket(name)]
-        if "exit_ticket" in questions_df.columns else []
-    )
     units = sorted(
-        {unit_number(name) for name in
-         [*(item["name"] for item in scans), *configured_names]
-         if unit_number(name)},
+        {unit_number(item["name"]) for item in scans if unit_number(item["name"])},
         key=int,
     )
     if not units:
@@ -769,13 +846,7 @@ else:
         index for index, item in enumerate(scans)
         if unit_number(item["name"]) == selected_unit
     ]
-    scanned_keys = {assignment_key(scans[index]["name"]) for index in unit_indices}
     summary_tickets = [(index, scans[index]["name"]) for index in unit_indices]
-    summary_tickets.extend(
-        (None, name) for name in configured_names
-        if unit_number(name) == selected_unit
-        and assignment_key(name) not in scanned_keys
-    )
     summary_tickets.sort(key=lambda item: lesson_sort_key(item[1]))
     st.subheader(f"Unit {selected_unit} grading summary")
     missing_by_scan = {}
@@ -809,14 +880,13 @@ else:
         )
         summary_still.append(still)
         summary_missing.append(missing)
-        if index is not None:
-            missing_by_scan[index] = set(still)
+        missing_by_scan[index] = set([*still, *missing])
         summary_rows.append({
             "Exit ticket": ticket_name,
             "Graded students": len(graded),
             "Still to grade": len(still),
             "Missing (no upload)": len(missing),
-            "Scans": "Available" if index is not None else "Not uploaded",
+            "Scans": "Available" if scans[index]["files"] else "Not uploaded",
         })
     st.dataframe(pd.DataFrame(summary_rows), hide_index=True, use_container_width=True)
     for row, still, missing in zip(summary_rows, summary_still, summary_missing):
@@ -834,6 +904,16 @@ else:
         and (page_student(scan_index, page_index, detected) in missing_by_scan[scan_index]
              or page_student(scan_index, page_index, detected) is None)
     ]
+    navigation_pages.extend(
+        (index, placeholder_index(student, all_students))
+        for index in unit_indices
+        for student in expected_students
+        if student in missing_by_scan[index]
+        and not any(
+            page_student(index, match.page_index, match.student) == student
+            for match in matches_by_scan.get(scans[index]["id"], [])
+        )
+    )
     navigation_key = f"unit_position_{roster_scope}_{selected_unit}"
     st.caption("The review queue includes scanned pages with at least one missing grade, plus unmatched Extra pages. Students without a page appear in the lists above.")
     if not navigation_pages:
@@ -850,7 +930,10 @@ exit_ticket_date = date_for_assignment(exit_ticket_dates_df, scan_name)
 if exit_ticket_date is None:
     st.error(f"No scheduled date was found for {scan_name} in exit_ticket_dates.")
     st.stop()
-st.caption(f"{scan_name} · {pd.Timestamp(exit_ticket_date):%B %-d, %Y} · {len(scan['files'])} PDF file(s)")
+st.caption(
+    f"{scan_name} · {pd.Timestamp(exit_ticket_date):%B %-d, %Y} · "
+    + (f"{len(scan['files'])} PDF file(s)" if scan["files"] else "No student PDF uploaded yet")
+)
 answer_key = next(
     (item for item in answer_keys if assignment_key(item["name"]) == assignment_key(scan_name)),
     None,
@@ -863,20 +946,21 @@ if questions.empty:
     )
 if answer_key is None:
     st.warning(
-        "No matching answer key was found. Student work is still available, "
-        "and mapped questions can still be graded item by item."
+        "No matching answer key was found. Grading fields remain available."
     )
 
 activate_batch(
     scan, roster_scope, all_students, expected_students, questions,
     questions.empty, scores_df,
 )
-try:
-    scan_bytes = download_batch(scan["files"])
-except Exception as exc:
-    st.error("Could not read this exit-ticket folder. Nothing was saved.")
-    st.caption(str(exc))
-    st.stop()
+scan_bytes = None
+if scan["files"]:
+    try:
+        scan_bytes = download_batch(scan["files"])
+    except Exception as exc:
+        st.error("Could not read this exit-ticket folder. Nothing was saved.")
+        st.caption(str(exc))
+        st.stop()
 
 matches = st.session_state.matches
 visible_page_indices = st.session_state.visible_page_indices
@@ -899,10 +983,10 @@ if view_mode == "By exit ticket":
     proposed_assignments = dict(current_assignments)
     entered_by_page = {}
     status_slots = {}
-    total_scan_pages = pdf_page_count(scan_bytes)
+    total_scan_pages = pdf_page_count(scan_bytes) if scan_bytes else 0
     key_bytes = download_file(answer_key["id"]) if answer_key else None
     key_page_count = pdf_page_count(key_bytes) if key_bytes else 0
-    st.caption(f"{page_count} scanned page(s) in this view. Scroll to any student; both Save buttons commit all entries together.")
+    st.caption(f"{page_count} student page(s) in this view, including work not uploaded yet. Both Save buttons commit all entries together.")
     with st.form(
         key=f"batch_grade_form_{scan['id']}_{roster_scope}",
         clear_on_submit=False,
@@ -930,27 +1014,30 @@ if view_mode == "By exit ticket":
             current_student = current_assignments.get(item_page_index)
             confidence = st.session_state.page_confidence.get(item_page_index, 0)
             st.subheader(f"{position}. {current_student or 'Unmatched / Extra'}")
-            st.caption(f"Scanned page {item_page_index + 1} of {total_scan_pages}")
-            selected = st.selectbox(
-                "Student on this page",
-                options,
-                index=options.index(current_student) if current_student in options else 0,
-                key=f"student_page_{item_page_index}_{scan['id']}",
-            )
-            proposed_assignments[item_page_index] = (
-                None if selected.startswith("—") else selected
-            )
-            if current_student is None:
-                st.caption("If this is an Extra copy, assign a student and save once before grading this page.")
+            if is_uploaded_page(item_page_index):
+                st.caption(f"Scanned page {item_page_index + 1} of {total_scan_pages}")
+                selected = st.selectbox(
+                    "Student on this page",
+                    options,
+                    index=options.index(current_student) if current_student in options else 0,
+                    key=f"student_page_{item_page_index}_{scan['id']}",
+                )
+                proposed_assignments[item_page_index] = (
+                    None if selected.startswith("—") else selected
+                )
+                if current_student is None:
+                    st.caption("If this is an Extra copy, assign a student and save once before grading this page.")
+                else:
+                    st.caption(f"Automatic name-match confidence: {confidence}%")
             else:
-                st.caption(f"Automatic name-match confidence: {confidence}%")
+                st.caption("Missing upload · grades entered here override the automatic AE for those questions.")
 
             with st.container(key=f"grading_workspace_{item_page_index}"):
                 work_column, grade_column = st.columns(
                     [2, 1], gap="small", vertical_alignment="top"
                 )
                 with work_column:
-                    if answer_key:
+                    if answer_key and is_uploaded_page(item_page_index):
                         work_tab, key_tab = st.tabs(["Student work", "Answer key"])
                         with work_tab:
                             show_zoomable_page(cached_render_page(scan_bytes, item_page_index))
@@ -958,8 +1045,10 @@ if view_mode == "By exit ticket":
                             show_zoomable_page(cached_render_page(
                                 key_bytes, min(item_page_index, key_page_count - 1)
                             ))
-                    else:
+                    elif is_uploaded_page(item_page_index):
                         show_zoomable_page(cached_render_page(scan_bytes, item_page_index))
+                    else:
+                        show_missing_work_page()
                     status_slots[item_page_index] = st.empty()
 
                 with grade_column:
@@ -1015,8 +1104,8 @@ if view_mode == "By exit ticket":
     enable_mobile_grade_inputs()
     if save_top or save_bottom:
         assigned_expected = [
-            student for student in proposed_assignments.values()
-            if student in expected_set
+            student for index, student in proposed_assignments.items()
+            if is_uploaded_page(index) and student in expected_set
         ]
         duplicates = sorted({
             student for student in assigned_expected
@@ -1024,7 +1113,8 @@ if view_mode == "By exit ticket":
         })
         changed_pages = [
             index for index in visible_page_indices
-            if proposed_assignments[index] != current_assignments.get(index)
+            if is_uploaded_page(index)
+            and proposed_assignments[index] != current_assignments.get(index)
         ]
         if duplicates:
             st.error("A student is assigned to multiple pages: " + ", ".join(duplicates))
@@ -1049,7 +1139,11 @@ if view_mode == "By exit ticket":
                 # student. Its scores become editable on the next render.
                 if index not in changed_pages and current_assignments.get(index):
                     staged_grades[current_assignments[index]] = entered_by_page[index]
-            missing_uploads = expected_set - set(proposed_assignments.values())
+            uploaded_students = {
+                student for index, student in proposed_assignments.items()
+                if is_uploaded_page(index) and student
+            }
+            missing_uploads = expected_set - uploaded_students
             if st.session_state.manual_grading:
                 score_rows = build_manual_score_rows(
                     expected_students, scan_name, possible, staged_grades,
@@ -1083,7 +1177,17 @@ if view_mode == "By exit ticket":
                 st.error("The batch could not be fully saved. Your entries remain on screen; please try Save again.")
                 st.caption(f"Connection detail: {exc}")
             else:
-                st.session_state.page_students = proposed_assignments
+                st.session_state.page_students = reconcile_placeholder_pages(
+                    proposed_assignments, expected_students, all_students,
+                )
+                st.session_state.visible_page_indices = [
+                    index for index in visible_page_indices if is_uploaded_page(index)
+                ] + [
+                    placeholder_index(student, all_students)
+                    for student in expected_students
+                    if placeholder_index(student, all_students)
+                    in st.session_state.page_students
+                ]
                 for index in changed_pages:
                     st.session_state.setdefault("page_assignment_overrides", {})[
                         (scan["id"], index)
@@ -1099,7 +1203,8 @@ if view_mode == "By exit ticket":
                     st.rerun()
 
     assigned_students = {
-        student for student in st.session_state.page_students.values() if student
+        student for index, student in st.session_state.page_students.items()
+        if is_uploaded_page(index) and student
     }
     graded_students, ungraded_students, missing_students = completion_status(
         st.session_state.grades, expected_students, required_ids, assigned_students
@@ -1119,7 +1224,7 @@ if view_mode == "By exit ticket":
     st.divider()
     st.subheader("Batch summary")
     summary_a, summary_b, summary_c, summary_d = st.columns(4)
-    summary_a.metric("Pages in view", page_count)
+    summary_a.metric("Students in view", page_count)
     summary_b.metric("Graded students", len(graded_students))
     summary_c.metric("Still to grade", len(ungraded_students))
     summary_d.metric("Missing students", len(missing_students))
@@ -1127,7 +1232,7 @@ if view_mode == "By exit ticket":
         with st.expander(f"Still to grade: {len(ungraded_students)} students"):
             st.write(", ".join(ungraded_students))
     if missing_students:
-        with st.expander("Students who will receive AE"):
+        with st.expander("Students without uploaded work (blank grades receive AE)"):
             st.write("\n".join(f"• {student}" for student in missing_students))
     st.stop()
 if navigation_pages is None:
@@ -1138,14 +1243,17 @@ else:
     page_count = len(navigation_pages)
     page_position = navigation_position
     page_index = navigation_page_index
-assigned_students = {value for value in st.session_state.page_students.values() if value}
+assigned_students = {
+    value for index, value in st.session_state.page_students.items()
+    if is_uploaded_page(index) and value
+}
 expected_students = st.session_state.expected_students
 missing_students = [student for student in expected_students if student not in assigned_students]
 expected_set = set(expected_students)
 assigned_expected_students = [
     value
-    for value in st.session_state.page_students.values()
-    if value in expected_set
+    for index, value in st.session_state.page_students.items()
+    if is_uploaded_page(index) and value in expected_set
 ]
 duplicates = sorted(
     student
@@ -1175,20 +1283,24 @@ with st.form(
         "Next →", disabled=page_position == page_count - 1, use_container_width=True
     )
 
-    selected = st.selectbox(
-        "Student on this page",
-        options,
-        index=options.index(current_student) if current_student in options else 0,
-        key=f"student_page_{page_index}_{scan['id']}",
-    )
-    selected_student = None if selected.startswith("—") else selected
-    if current_student is None:
-        st.caption(
-            "No student name was detected. If this is an Extra copy, choose the "
-            "student who completed it, then press Save before grading."
+    if is_uploaded_page(page_index):
+        selected = st.selectbox(
+            "Student on this page",
+            options,
+            index=options.index(current_student) if current_student in options else 0,
+            key=f"student_page_{page_index}_{scan['id']}",
         )
+        selected_student = None if selected.startswith("—") else selected
+        if current_student is None:
+            st.caption(
+                "No student name was detected. If this is an Extra copy, choose the "
+                "student who completed it, then press Save before grading."
+            )
+        else:
+            st.caption(f"Automatic name-match confidence: {confidence}%")
     else:
-        st.caption(f"Automatic name-match confidence: {confidence}%")
+        selected_student = current_student
+        st.caption("Missing upload · entered grades override the automatic AE.")
 
     with st.container(key="grading_workspace"):
         work_column, grade_column = st.columns(
@@ -1196,7 +1308,7 @@ with st.form(
         )
 
         with work_column:
-            if answer_key:
+            if answer_key and scan_bytes is not None and is_uploaded_page(page_index):
                 work_tab, key_tab = st.tabs(["Student work", "Answer key"])
                 with work_tab:
                     show_zoomable_page(cached_render_page(scan_bytes, page_index))
@@ -1205,8 +1317,14 @@ with st.form(
                     show_zoomable_page(cached_render_page(
                         key_bytes, min(page_index, pdf_page_count(key_bytes) - 1)
                     ))
-            else:
+            elif scan_bytes is not None and is_uploaded_page(page_index):
                 show_zoomable_page(cached_render_page(scan_bytes, page_index))
+            else:
+                show_missing_work_page()
+                if answer_key:
+                    with st.expander("Answer key"):
+                        key_bytes = download_file(answer_key["id"])
+                        show_zoomable_page(cached_render_page(key_bytes, 0))
             with st.container(key="save_status_row"):
                 save_area, status_area = st.columns([1, 1])
                 save_progress = save_area.form_submit_button(
@@ -1323,6 +1441,9 @@ if submitted and selected_student != current_student:
             st.session_state.page_students[page_index] = current_student
             st.session_state.page_assignment_overrides[(scan["id"], page_index)] = current_student
         else:
+            st.session_state.page_students = reconcile_placeholder_pages(
+                st.session_state.page_students, expected_students, all_students,
+            )
             save_succeeded = True
             if go_previous:
                 if navigation_key is None:
@@ -1455,5 +1576,5 @@ if ungraded_students:
 if duplicates:
     st.error("Assigned to multiple pages: " + ", ".join(duplicates))
 if missing_students:
-    with st.expander("Students who will receive AE"):
+    with st.expander("Students without uploaded work (blank grades receive AE)"):
         st.write("\n".join(f"• {student}" for student in missing_students))

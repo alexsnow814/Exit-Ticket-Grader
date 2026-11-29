@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pandas as pd
 
-from grader import MANUAL_QUESTION, grade_count, lesson_number, question_is_mapped
+from grader import (
+    MANUAL_QUESTION, assignment_key, grade_count, lesson_number,
+    question_is_mapped,
+)
+
 
 def unit_number(name: str) -> str | None:
     lesson = lesson_number(name)
@@ -64,3 +68,43 @@ def indexed_pages(scans: list[dict], matches_by_scan: dict[str, list]) -> list[t
         for match in matches_by_scan.get(scan["id"], []):
             entries.append((scan_index, match.page_index, match.student))
     return entries
+
+
+def planned_batches(
+    scans: list[dict], questions: pd.DataFrame, schedule: pd.DataFrame,
+    answer_keys: list[dict],
+) -> list[dict]:
+    """Include scheduled tickets before any student PDF has been uploaded."""
+    by_key = {assignment_key(scan["name"]): scan for scan in scans}
+    configured: dict[str, list[str]] = {}
+    if "exit_ticket" in questions.columns:
+        for name in questions["exit_ticket"].dropna().astype(str):
+            if lesson_number(name):
+                configured.setdefault(lesson_number(name), []).append(name)
+    for item in answer_keys:
+        name = str(item["name"]).removesuffix(".pdf")
+        name = name.replace(" Answer Key", "")
+        if lesson_number(name):
+            configured.setdefault(lesson_number(name), []).append(name)
+    if "lesson" in schedule.columns:
+        for lesson in schedule["lesson"].dropna().astype(str):
+            number = lesson_number(lesson)
+            if not number:
+                continue
+            # A scheduled lesson with no scan or question map still gets a
+            # manual-total grading page. Side-specific keys take precedence.
+            names = configured.get(number) or [
+                scan["name"] for scan in scans
+                if lesson_number(scan["name"]) == number
+            ] or [f"{number} Exit Ticket"]
+            sided = [name for name in names if " side" in assignment_key(name)]
+            if sided:
+                names = sided
+            for name in names:
+                key = assignment_key(name)
+                if key not in by_key:
+                    by_key[key] = {
+                        "id": f"planned:{key}", "name": name,
+                        "files": (), "file_names": (), "virtual": True,
+                    }
+    return sorted(by_key.values(), key=lambda scan: lesson_sort_key(scan["name"]))

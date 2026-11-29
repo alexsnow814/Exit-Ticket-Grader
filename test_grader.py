@@ -50,6 +50,18 @@ def test_question_filter_and_absent_student_ae():
     assert rows[1][-1] == "AE"
 
 
+def test_entered_grade_overrides_missing_upload_without_defaulting_to_zero():
+    questions = pd.DataFrame([
+        {"exit_ticket": "4.1 Exit Ticket", "question": "1", "standard": "F-IF.B.6", "possible_points": 12},
+        {"exit_ticket": "4.1 Exit Ticket", "question": "2", "standard": "F-IF.B.6", "possible_points": 10},
+    ])
+    rows = build_score_rows(
+        ["Student One"], questions, {"Student One": {"1": 8}},
+        "2026-11-20", {"Student One"},
+    )
+    assert [row[-1] for row in rows] == [8.0, "AE"]
+
+
 def test_regular_and_honors_variants_remain_distinct():
     questions = pd.DataFrame([
         {"course_level": "Regular", "exit_ticket": "1.7 Exit Ticket", "question": "Regular 11d", "standard": "S-ID.A.3", "possible_points": 5},
