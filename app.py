@@ -150,6 +150,23 @@ st.markdown(
         font-size: 0.72rem;
         text-align: center;
     }
+    [class*="st-key-answer_key_preview_"] img {
+        cursor: zoom-in;
+        border: 1px solid rgba(128, 128, 128, 0.25);
+        border-radius: 0.45rem;
+        background: white;
+        touch-action: manipulation;
+        transition: transform 120ms ease-out;
+    }
+    [class*="st-key-answer_key_preview_"]:has(img:active) {
+        position: relative;
+        z-index: 1000;
+    }
+    [class*="st-key-answer_key_preview_"] img:active {
+        transform: scale(1.5);
+        transform-origin: top left;
+        box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.3);
+    }
     .missing-work-page {
         min-height: 28rem;
         display: flex;
@@ -574,6 +591,40 @@ def show_zoomable_page(png_bytes: bytes):
     )
 
 
+def show_student_document(
+    scan_bytes: bytes | None, page_index: int,
+    key_bytes: bytes | None, key_page_count: int,
+) -> None:
+    uploaded = scan_bytes is not None and is_uploaded_page(page_index)
+
+    def show_work():
+        if uploaded:
+            show_zoomable_page(cached_render_page(scan_bytes, page_index))
+        else:
+            show_missing_work_page()
+
+    if not key_bytes or not key_page_count:
+        show_work()
+        return
+
+    work_tab, key_tab = st.tabs(
+        ["Student work", "Answer key"],
+        default="Student work" if uploaded else "Answer key",
+    )
+    with work_tab:
+        show_work()
+    with key_tab:
+        key_index = min(page_index, key_page_count - 1) if uploaded else 0
+        # Streamlit serves identical key images from a shared media URL instead
+        # of embedding the same full-size PNG in every student's card.
+        with st.container(key=f"answer_key_preview_{page_index}"):
+            st.image(cached_render_page(key_bytes, key_index), width="stretch")
+            st.markdown(
+                '<div class="hold-zoom-hint">Press and hold the page to magnify</div>',
+                unsafe_allow_html=True,
+            )
+
+
 def enable_mobile_grade_inputs():
     """Make grade fields replace-on-type and request a decimal phone keypad."""
     components.html(
@@ -986,14 +1037,6 @@ if view_mode == "By exit ticket":
     total_scan_pages = pdf_page_count(scan_bytes) if scan_bytes else 0
     key_bytes = download_file(answer_key["id"]) if answer_key else None
     key_page_count = pdf_page_count(key_bytes) if key_bytes else 0
-    if key_page_count and not (
-        scan_bytes and any(is_uploaded_page(index) for index in visible_page_indices)
-    ):
-        # Before scans arrive, there are no per-student Answer key tabs.
-        # Show the same key once for the whole ticket, not once per placeholder.
-        with st.expander("Answer key"):
-            for index in range(key_page_count):
-                show_zoomable_page(cached_render_page(key_bytes, index))
     st.caption(f"{page_count} student page(s) in this view, including work not uploaded yet. Both Save buttons commit all entries together.")
     with st.form(
         key=f"batch_grade_form_{scan['id']}_{roster_scope}",
@@ -1045,18 +1088,9 @@ if view_mode == "By exit ticket":
                     [2, 1], gap="small", vertical_alignment="top"
                 )
                 with work_column:
-                    if answer_key and is_uploaded_page(item_page_index):
-                        work_tab, key_tab = st.tabs(["Student work", "Answer key"])
-                        with work_tab:
-                            show_zoomable_page(cached_render_page(scan_bytes, item_page_index))
-                        with key_tab:
-                            show_zoomable_page(cached_render_page(
-                                key_bytes, min(item_page_index, key_page_count - 1)
-                            ))
-                    elif is_uploaded_page(item_page_index):
-                        show_zoomable_page(cached_render_page(scan_bytes, item_page_index))
-                    else:
-                        show_missing_work_page()
+                    show_student_document(
+                        scan_bytes, item_page_index, key_bytes, key_page_count
+                    )
                     status_slots[item_page_index] = st.empty()
 
                 with grade_column:
@@ -1316,23 +1350,9 @@ with st.form(
         )
 
         with work_column:
-            if answer_key and scan_bytes is not None and is_uploaded_page(page_index):
-                work_tab, key_tab = st.tabs(["Student work", "Answer key"])
-                with work_tab:
-                    show_zoomable_page(cached_render_page(scan_bytes, page_index))
-                with key_tab:
-                    key_bytes = download_file(answer_key["id"])
-                    show_zoomable_page(cached_render_page(
-                        key_bytes, min(page_index, pdf_page_count(key_bytes) - 1)
-                    ))
-            elif scan_bytes is not None and is_uploaded_page(page_index):
-                show_zoomable_page(cached_render_page(scan_bytes, page_index))
-            else:
-                show_missing_work_page()
-                if answer_key:
-                    with st.expander("Answer key"):
-                        key_bytes = download_file(answer_key["id"])
-                        show_zoomable_page(cached_render_page(key_bytes, 0))
+            key_bytes = download_file(answer_key["id"]) if answer_key else None
+            key_page_count = pdf_page_count(key_bytes) if key_bytes else 0
+            show_student_document(scan_bytes, page_index, key_bytes, key_page_count)
             with st.container(key="save_status_row"):
                 save_area, status_area = st.columns([1, 1])
                 save_progress = save_area.form_submit_button(
