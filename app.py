@@ -986,6 +986,14 @@ if view_mode == "By exit ticket":
     total_scan_pages = pdf_page_count(scan_bytes) if scan_bytes else 0
     key_bytes = download_file(answer_key["id"]) if answer_key else None
     key_page_count = pdf_page_count(key_bytes) if key_bytes else 0
+    if key_page_count and not (
+        scan_bytes and any(is_uploaded_page(index) for index in visible_page_indices)
+    ):
+        # Before scans arrive, there are no per-student Answer key tabs.
+        # Show the same key once for the whole ticket, not once per placeholder.
+        with st.expander("Answer key"):
+            for index in range(key_page_count):
+                show_zoomable_page(cached_render_page(key_bytes, index))
     st.caption(f"{page_count} student page(s) in this view, including work not uploaded yet. Both Save buttons commit all entries together.")
     with st.form(
         key=f"batch_grade_form_{scan['id']}_{roster_scope}",
