@@ -26,10 +26,9 @@
     #quick-grade-scores button {min-height:3.1rem; border:1px solid #64748b; border-radius:.5rem; background:#eef2ff; color:#111827; font-size:1.1rem; font-weight:700; cursor:pointer}
     #quick-grade-scores button.current {border:3px solid #1d4ed8; background:#bfdbfe}
     #quick-grade-scores button:hover {background:#c7d2fe}
-    #quick-grade-note {font-size:.9rem; color:#475569; margin-top:.6rem}
     #quick-grade-nav {display:flex; justify-content:space-between; gap:.5rem; margin-top:.8rem}
     #quick-grade-nav button {border:1px solid #64748b; border-radius:.4rem; background:#fff; padding:.45rem .8rem; cursor:pointer}
-    @media (max-width:640px) {#quick-grade-panel {padding:.8rem} #quick-grade-picture {max-height:46vh} #quick-grade-choice select {min-width:9rem}}
+    @media (max-width:640px) {#quick-grade-root {padding:.25rem} #quick-grade-panel {box-sizing:border-box; width:100%; max-height:99dvh; padding:.6rem} #quick-grade-picture {max-height:none} #quick-grade-choice select {min-width:9rem}}
   `;
   doc.head.appendChild(style);
 
@@ -63,7 +62,6 @@
     <button id="quick-grade-close" type="button" aria-label="Close quick grading">×</button>
     <div id="quick-grade-heading"></div><div id="quick-grade-subheading"></div>
     <div id="quick-grade-picture"></div><div id="quick-grade-scores"></div>
-    <div id="quick-grade-note">Changes are not saved yet. Close this window, then press Save all grades.</div>
     <div id="quick-grade-nav"><button type="button" id="quick-grade-prev">Previous student</button><button type="button" id="quick-grade-next">Skip student</button></div>
   </div>`;
   doc.body.appendChild(root);
@@ -97,7 +95,9 @@
       const width = box[2] - box[0];
       const height = box[3] - box[1];
       const ratio = source.naturalWidth * width / (source.naturalHeight * height);
-      picture.style.width = `${Math.min(byId('quick-grade-panel').clientWidth - 32, window.parent.innerHeight * .5 * ratio)}px`;
+      picture.style.width = window.parent.matchMedia('(max-width:640px)').matches
+        ? '100%'
+        : `${Math.min(byId('quick-grade-panel').clientWidth - 32, window.parent.innerHeight * .5 * ratio)}px`;
       picture.style.aspectRatio = String(ratio);
       const image = doc.createElement('img');
       image.src = source.src;
@@ -106,12 +106,6 @@
       image.style.left = `${-100 * box[0] / width}%`;
       image.style.top = `${-100 * box[1] / height}%`;
       picture.appendChild(image);
-      if (!q.cropped) {
-        const notice = doc.createElement('div');
-        notice.textContent = 'Question boundary not verified; showing the whole page.';
-        notice.style.cssText = 'position:absolute;bottom:0;background:#fffdf1;padding:.2rem .5rem;font-size:.8rem';
-        picture.appendChild(notice);
-      }
     } else {
       picture.style.width = '100%';
       picture.style.aspectRatio = '16 / 5';
@@ -123,7 +117,7 @@
     }
     const input = inputFor(studentIndex, questionIndex);
     if (row.name === 'Unmatched / Extra' || !input) {
-      byId('quick-grade-note').textContent = 'Assign this page to a student in the main view before grading it.';
+      scores.textContent = 'Assign this page to a student in the main view before grading it.';
       return;
     }
     const current = Number(input.value);
@@ -142,16 +136,10 @@
         input.dispatchEvent(new window.parent.Event('input', {bubbles:true}));
         input.dispatchEvent(new window.parent.Event('change', {bubbles:true}));
         if (studentIndex + 1 < data.rows.length) studentIndex++;
-        else {
-          byId('quick-grade-note').textContent = 'Last student graded. Close this window and press Save all grades.';
-        }
         render();
       });
       scores.appendChild(button);
     }
-    byId('quick-grade-note').textContent = q.possible % 1
-      ? 'Whole-number buttons only. Use the main page for decimal scores. Changes are unsaved until Save all grades.'
-      : 'Changes are not saved yet. Close this window, then press Save all grades.';
   }
 
   function close() { root.classList.remove('open'); select.focus(); }
