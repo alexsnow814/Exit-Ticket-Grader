@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import json
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -36,6 +38,7 @@ from scan_index import (
     INDEX_HEADERS, INDEX_SHEET, file_is_complete, indexed_prefix,
     parse_index, rows_for_pages,
 )
+from question_overlay import question_boxes
 
 
 SPREADSHEET_ID = "1w6iWAYavC3UWK8iuazZFm_KkYla-qAbhOWe7nPfMzSo"
@@ -1142,6 +1145,30 @@ if view_mode == "By exit ticket":
         save_bottom = st.form_submit_button(
             "Save all grades", type="primary", key=f"save_bottom_{scan['id']}"
         )
+
+    if not st.session_state.manual_grading and st.session_state.questions:
+        question_ids = [str(question["question"]) for question in st.session_state.questions]
+        boxes = question_boxes(key_bytes or scan_bytes, scan_name, question_ids)
+        payload = {
+            "questions": [
+                {
+                    "id": question_id,
+                    "possible": float(question["possible_points"]),
+                    **boxes[question_id],
+                }
+                for question_id, question in zip(question_ids, st.session_state.questions)
+            ],
+            "rows": [
+                {
+                    "name": current_assignments.get(index) or "Unmatched / Extra",
+                    "uploaded": is_uploaded_page(index),
+                }
+                for index in visible_page_indices
+            ],
+        }
+        script = Path(__file__).with_name("quick_grade_overlay.js").read_text()
+        script = script.replace("__PAYLOAD__", json.dumps(payload).replace("</", "<\\/"))
+        components.html(f"<script>{script}</script>", height=0)
 
     enable_mobile_grade_inputs()
     if save_top or save_bottom:
