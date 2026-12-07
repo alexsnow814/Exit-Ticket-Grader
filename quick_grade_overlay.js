@@ -127,7 +127,10 @@
       return;
     }
     const current = Number(input.value);
-    for (let score = 0; score <= Math.floor(q.possible); score++) {
+    const scoreValues = q.possible === 100
+      ? Array.from({length: 10}, (_, index) => 55 + index * 5)
+      : Array.from({length: Math.floor(q.possible) + 1}, (_, index) => index);
+    for (const score of scoreValues) {
       const button = doc.createElement('button');
       button.type = 'button';
       button.textContent = String(score);
