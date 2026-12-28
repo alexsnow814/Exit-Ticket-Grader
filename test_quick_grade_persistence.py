@@ -1,7 +1,7 @@
 from copy import deepcopy
 import pytest
 
-from grader import apply_quick_grade_draft, verify_saved_scores
+from quick_grade_persistence import apply_quick_grade_draft, verify_saved_scores
 
 QUESTIONS = [{"question": "3", "possible_points": 10},
              {"question": "6", "possible_points": 12}]
