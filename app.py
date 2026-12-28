@@ -18,6 +18,8 @@ from grading_views import (
 
 from grader import (
     MANUAL_QUESTION,
+    apply_quick_grade_draft,
+    verify_saved_scores,
     SCORE_COLUMNS,
     assignment_key,
     build_manual_score_rows,
@@ -39,6 +41,10 @@ from scan_index import (
     parse_index, rows_for_pages,
 )
 from question_overlay import question_boxes
+
+quick_grade_component = components.declare_component(
+    "quick_grade_bridge", path=str(Path(__file__).with_name("quick_grade_component"))
+)
 
 
 SPREADSHEET_ID = "1w6iWAYavC3UWK8iuazZFm_KkYla-qAbhOWe7nPfMzSo"
@@ -561,6 +567,16 @@ def save_rows(
         worksheet.append_rows(data[len(before):], value_input_option="USER_ENTERED")
     if changes or len(data) > len(before):
         load_sheet.clear()
+    # A successful API response isn't enough: confirm the actual stored
+    # question values before marking the work as saved.
+    actual = worksheet.get_all_values()
+    if not actual or actual[0] != header:
+        raise ValueError("The score sheet changed during the save. Please retry.")
+    expected = [
+        [dict(zip(SCORE_COLUMNS, row)).get(column, "") for column in header]
+        for row in rows
+    ]
+    verify_saved_scores(header, expected, actual[1:])
 
 
 def pdf_page_count(pdf_bytes: bytes) -> int:
@@ -1142,36 +1158,50 @@ if view_mode == "By exit ticket":
                     else:
                         st.info("Assign a student and save once to grade this page.")
                     entered_by_page[item_page_index] = student_grades
+        quick_draft = None
+        quick_batch = json.dumps([scan["id"], roster_scope])
+        quick_acknowledged = st.session_state.setdefault("quick_grade_acknowledged", {})
+        acknowledged = quick_acknowledged.get(quick_batch, {})
+        if not st.session_state.manual_grading and st.session_state.questions:
+            question_ids = [str(question["question"]) for question in st.session_state.questions]
+            boxes = question_boxes(key_bytes or scan_bytes, scan_name, question_ids)
+            payload = {
+                "batch": quick_batch,
+                "questions": [
+                    {
+                        "id": question_id,
+                        "possible": float(question["possible_points"]),
+                        **boxes[question_id],
+                    }
+                    for question_id, question in zip(question_ids, st.session_state.questions)
+                ],
+                "rows": [
+                    {
+                        "page": index,
+                        "name": current_assignments.get(index) or "Unmatched / Extra",
+                        "uploaded": is_uploaded_page(index),
+                    }
+                    for index in visible_page_indices
+                ],
+            }
+            quick_draft = quick_grade_component(
+                payload=payload, acknowledged=acknowledged, default=None,
+                key=f"quick_grade_{scan['id']}_{roster_scope}",
+            )
         save_bottom = st.form_submit_button(
             "Save all grades", type="primary", key=f"save_bottom_{scan['id']}"
         )
 
-    if not st.session_state.manual_grading and st.session_state.questions:
-        question_ids = [str(question["question"]) for question in st.session_state.questions]
-        boxes = question_boxes(key_bytes or scan_bytes, scan_name, question_ids)
-        payload = {
-            "questions": [
-                {
-                    "id": question_id,
-                    "possible": float(question["possible_points"]),
-                    **boxes[question_id],
-                }
-                for question_id, question in zip(question_ids, st.session_state.questions)
-            ],
-            "rows": [
-                {
-                    "name": current_assignments.get(index) or "Unmatched / Extra",
-                    "uploaded": is_uploaded_page(index),
-                }
-                for index in visible_page_indices
-            ],
-        }
-        script = Path(__file__).with_name("quick_grade_overlay.js").read_text()
-        script = script.replace("__PAYLOAD__", json.dumps(payload).replace("</", "<\\/"))
-        components.html(f"<script>{script}</script>", height=0)
-
     enable_mobile_grade_inputs()
     if save_top or save_bottom:
+        try:
+            entered_by_page = apply_quick_grade_draft(
+                quick_draft, acknowledged, quick_batch, current_assignments,
+                entered_by_page, st.session_state.questions,
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
         assigned_expected = [
             student for index, student in proposed_assignments.items()
             if is_uploaded_page(index) and student in expected_set
@@ -1267,7 +1297,9 @@ if view_mode == "By exit ticket":
                 }
                 if possible is not None:
                     st.session_state.manual_possible_points = possible
-                st.success("All grades in this exit ticket were saved.")
+                if quick_draft:
+                    quick_acknowledged[quick_batch] = dict(quick_draft.get("entries", {}))
+                st.success("All grades in this exit ticket were saved and verified in the spreadsheet.")
                 if changed_pages:
                     st.rerun()
 
@@ -1633,3 +1665,4 @@ if duplicates:
 if missing_students:
     with st.expander("Students without uploaded work (blank grades receive AE)"):
         st.write("\n".join(f"• {student}" for student in missing_students))
+
