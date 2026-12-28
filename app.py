@@ -18,8 +18,6 @@ from grading_views import (
 
 from grader import (
     MANUAL_QUESTION,
-    apply_quick_grade_draft,
-    verify_saved_scores,
     SCORE_COLUMNS,
     assignment_key,
     build_manual_score_rows,
@@ -41,6 +39,7 @@ from scan_index import (
     parse_index, rows_for_pages,
 )
 from question_overlay import question_boxes
+from quick_grade_persistence import apply_quick_grade_draft, verify_saved_scores
 
 quick_grade_component = components.declare_component(
     "quick_grade_bridge", path=str(Path(__file__).with_name("quick_grade_component"))
