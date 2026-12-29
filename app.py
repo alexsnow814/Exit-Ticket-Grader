@@ -691,6 +691,86 @@ def enable_mobile_grade_inputs():
     )
 
 
+def resolve_duplicate_pages_before_grading(
+    scan, scan_bytes, roster_scope, expected_students, all_students
+):
+    """Require correction before exposing grade inputs that could be ambiguous."""
+    current = st.session_state.page_students
+    expected = set(expected_students)
+
+    def duplicate_groups(assignments):
+        groups = {}
+        for index, student in assignments.items():
+            if is_uploaded_page(index) and student in expected:
+                groups.setdefault(student, []).append(index)
+        return {student: sorted(pages) for student, pages in groups.items()
+                if len(pages) > 1}
+
+    duplicates = duplicate_groups(current)
+    if not duplicates:
+        return
+
+    st.error(
+        "Resolve duplicate student names before grading. Two or more scanned "
+        "pages were matched to the same student. This prevents grades from "
+        "being rejected after you enter them."
+    )
+    proposed = dict(current)
+    options = ["— Unmatched / skip —", *expected_students]
+    with st.form(
+        key=f"resolve_duplicate_pages_{scan['id']}_{roster_scope}",
+        clear_on_submit=False, enter_to_submit=False,
+    ):
+        for student, pages in sorted(duplicates.items()):
+            st.markdown(f"**{student}: scanned pages " +
+                        ", ".join(str(page + 1) for page in pages) + "**")
+            for page in pages:
+                st.caption(f"Scanned page {page + 1}")
+                if scan_bytes is not None:
+                    show_zoomable_page(cached_render_page(scan_bytes, page))
+                selected = st.selectbox(
+                    "Student on this page", options,
+                    index=options.index(student),
+                    key=f"resolve_duplicate_{scan['id']}_{roster_scope}_{page}",
+                )
+                proposed[page] = None if selected == options[0] else selected
+        submitted = st.form_submit_button(
+            "Save corrected names and continue grading", type="primary"
+        )
+    if submitted:
+        remaining = duplicate_groups(proposed)
+        if remaining:
+            st.error("Still assigned to multiple pages: " + ", ".join(sorted(remaining)))
+        else:
+            try:
+                save_page_assignments(scan, proposed)
+            except Exception as exc:
+                st.error("The corrected names could not be saved. Try again.")
+                st.caption(f"Connection detail: {exc}")
+            else:
+                overrides = st.session_state.setdefault("page_assignment_overrides", {})
+                for page, name in proposed.items():
+                    if current.get(page) != name:
+                        overrides[(scan["id"], page)] = name
+                corrected = reconcile_placeholder_pages(
+                    proposed, expected_students, all_students
+                )
+                st.session_state.page_students = corrected
+                st.session_state.visible_page_indices = [
+                    page for page in sorted(corrected)
+                    if is_uploaded_page(page)
+                    and (roster_scope == "All students"
+                         or corrected[page] is None or corrected[page] in expected)
+                ] + [
+                    placeholder_index(student, all_students)
+                    for student in expected_students
+                    if placeholder_index(student, all_students) in corrected
+                ]
+                st.session_state.page_position = 0
+                st.rerun()
+    st.stop()
+
+
 def initialize_batch(
     scan,
     roster_scope,
@@ -1031,6 +1111,9 @@ if scan["files"]:
         st.caption(str(exc))
         st.stop()
 
+resolve_duplicate_pages_before_grading(
+    scan, scan_bytes, roster_scope, expected_students, all_students,
+)
 matches = st.session_state.matches
 visible_page_indices = st.session_state.visible_page_indices
 if not visible_page_indices:
