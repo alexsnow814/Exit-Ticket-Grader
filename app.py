@@ -48,6 +48,7 @@ quick_grade_component = components.declare_component(
 
 SPREADSHEET_ID = "1w6iWAYavC3UWK8iuazZFm_KkYla-qAbhOWe7nPfMzSo"
 NON_TEST_PRACTICE_LESSONS = frozenset({"2.10"})
+SKIPPED_SCAN_PAGE = "__SKIP__"
 
 
 def is_gradable_ticket(name: str) -> bool:
@@ -365,7 +366,7 @@ def save_index_chunk(ticket_name, pdf_name, version, page_count, matches):
 
 
 def save_page_assignments(scan: dict, page_students: dict[int, str | None]) -> None:
-    """Keep teacher corrections to Extra/name pages across app restarts."""
+    """Persist only explicitly corrected names, including intentional skips."""
     worksheet = scan_index_worksheet()
     values = worksheet.get_all_values()
     parsed = parse_index(values)
@@ -377,10 +378,12 @@ def save_page_assignments(scan: dict, page_students: dict[int, str | None]) -> N
             continue
         for page in pages:
             global_page = offset + page.page_index
-            assigned = page_students.get(global_page) or ""
+            if global_page not in page_students:
+                continue
+            assigned = page_students[global_page] or SKIPPED_SCAN_PAGE
             if assigned == page.assigned_student:
                 continue
-            for row_number, row in enumerate(values[1:], start=2):
+            for row_number, row in reversed(list(enumerate(values[1:], start=2))):
                 if (len(row) > 5 and tuple(row[2:5]) == version
                         and row[5] == str(page.page_index + 1)):
                     changes.append({"range": f"I{row_number}", "values": [[assigned]]})
@@ -414,7 +417,8 @@ def indexed_batch_matches(scan: dict, students: tuple[str, ...], file_index=None
                     (name for name in students if name.startswith("Wilson ") and name.endswith("Chacon Garcia")), ""
                 )
             student, confidence = (
-                (assigned, 100) if assigned in students
+                (None, 100) if assigned == SKIPPED_SCAN_PAGE
+                else (assigned, 100) if assigned in students
                 else (verified, 100) if verified in students
                 else find_student(text, list(students))
             )
@@ -743,7 +747,10 @@ def resolve_duplicate_pages_before_grading(
             st.error("Still assigned to multiple pages: " + ", ".join(sorted(remaining)))
         else:
             try:
-                save_page_assignments(scan, proposed)
+                save_page_assignments(scan, {
+                    page: name for page, name in proposed.items()
+                    if current.get(page) != name and is_uploaded_page(page)
+                })
             except Exception as exc:
                 st.error("The corrected names could not be saved. Try again.")
                 st.caption(f"Connection detail: {exc}")
@@ -1352,7 +1359,9 @@ if view_mode == "By exit ticket":
                 existing_only = mapped_score_keys(expected_students, batch_questions)
             try:
                 if changed_pages:
-                    save_page_assignments(scan, proposed_assignments)
+                    save_page_assignments(scan, {
+                        page: proposed_assignments[page] for page in changed_pages
+                    })
                 save_rows(score_rows, existing_only)
             except Exception as exc:
                 st.error("The batch could not be fully saved. Your entries remain on screen; please try Save again.")
@@ -1603,7 +1612,7 @@ if submitted and selected_student != current_student:
             (scan["id"], page_index)
         ] = selected_student
         try:
-            save_page_assignments(scan, st.session_state.page_students)
+            save_page_assignments(scan, {page_index: selected_student})
         except Exception as exc:
             st.error("The new page assignment could not be saved. Please try again.")
             st.caption(f"Connection detail: {exc}")
