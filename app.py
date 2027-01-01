@@ -13,8 +13,10 @@ import gspread
 from drive_batches import PDF_MIME, combine_pdfs, list_batches, list_children
 from grading_views import (
     completion_lists, indexed_pages, lesson_sort_key, planned_batches,
-    required_questions, unit_number, missing_review_pages, changed_score_rows,
+    required_questions, unit_number,
 )
+
+from missing_review import missing_review_pages, changed_score_rows
 
 from grader import (
     MANUAL_QUESTION,

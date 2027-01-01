@@ -91,7 +91,7 @@ def test_side_specific_keys_do_not_add_a_duplicate_base_ticket():
 
 
 def test_missing_review_batches_keep_only_unfinished_scanned_work():
-    from grading_views import missing_review_pages
+    from missing_review import missing_review_pages
     pages = [0, 1, 2, 3, 4, -1, -2]
     assignments = {0: "Complete", 1: "Partial", 2: "New", 3: None,
                    4: "Other period", -1: "Absent", -2: "Already graded absent"}
@@ -106,7 +106,7 @@ def test_missing_review_batches_keep_only_unfinished_scanned_work():
 
 
 def test_review_save_only_writes_explicit_changes():
-    from grading_views import changed_score_rows
+    from missing_review import changed_score_rows
     from grader import build_score_rows
     questions = pd.DataFrame([{"exit_ticket": "4.1 Exit Ticket", "question": "Q1",
                               "standard": "Test", "possible_points": 5},
