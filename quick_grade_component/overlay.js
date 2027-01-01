@@ -84,7 +84,10 @@ window.initializeQuickGrade = (data, draft, publish) => {
     }, {signal: abort.signal});
   }));
   let questionIndex = 0;
-  let studentIndex = 0;
+  let studentIndex = -1;
+  let fullKey = false;
+  const answerImage = data.answerKey ? new window.parent.Image() : null;
+  if (answerImage) answerImage.src = data.answerKey;
   const byId = id => root.querySelector('#' + id);
   const picture = byId('quick-grade-picture');
   const scores = byId('quick-grade-scores');
@@ -96,27 +99,35 @@ window.initializeQuickGrade = (data, draft, publish) => {
   }
 
   function render() {
-    const row = data.rows[studentIndex];
     const q = data.questions[questionIndex];
-    if (!row || !q) return;
-    byId('quick-grade-heading').textContent = `${row.name} · ${q.id}`;
-    byId('quick-grade-subheading').textContent = `Student ${studentIndex + 1} of ${data.rows.length} · ${q.possible} points possible`;
+    const preview = studentIndex === -1;
+    const row = data.rows[studentIndex];
+    if (!q || (!preview && !row)) return;
+    byId('quick-grade-heading').textContent = preview ? `Answer key · ${q.id}` : `${row.name} · ${q.id}`;
+    byId('quick-grade-subheading').textContent = preview
+      ? `Review the answer before grading · ${q.possible} points possible`
+      : `Student ${studentIndex + 1} of ${data.rows.length} · ${q.possible} points possible`;
+    const prev = byId('quick-grade-prev');
+    const next = byId('quick-grade-next');
+    prev.disabled = preview || (studentIndex === 0 && !answerImage);
+    prev.textContent = studentIndex === 0 && answerImage ? 'Answer key' : 'Previous student';
+    next.disabled = !preview && studentIndex >= data.rows.length - 1;
+    next.textContent = preview ? 'Start grading →' : 'Skip student';
     picture.replaceChildren();
     scores.replaceChildren();
     const workspace = workspaces[studentIndex];
-    const source = workspace && workspace.querySelector('.hold-zoom img');
-    if (row.uploaded && source && source.complete && source.naturalWidth) {
-      const box = q.box;
+    const source = preview ? answerImage : workspace && workspace.querySelector('.hold-zoom img');
+    if ((preview || row.uploaded) && source && source.complete && source.naturalWidth) {
+      const box = preview && fullKey ? [0,0,1,1] : q.box;
       const width = box[2] - box[0];
       const height = box[3] - box[1];
       const ratio = source.naturalWidth * width / (source.naturalHeight * height);
-      picture.style.width = window.parent.matchMedia('(max-width:640px)').matches
-        ? '100%'
-        : `${Math.min(byId('quick-grade-panel').clientWidth - 32, window.parent.innerHeight * .5 * ratio)}px`;
+      picture.style.width = `${Math.min(byId('quick-grade-panel').clientWidth - 32, window.parent.innerHeight * .5 * ratio)}px`;
+      if ((!preview || (!fullKey && q.cropped)) && window.parent.matchMedia('(max-width:640px)').matches) picture.style.width = '100%';
       picture.style.aspectRatio = String(ratio);
       const image = doc.createElement('img');
       image.src = source.src;
-      image.alt = `Student work for ${q.id}`;
+      image.alt = preview ? `Answer key for ${q.id}` : `Student work for ${q.id}`;
       image.style.width = `${100 / width}%`;
       image.style.left = `${-100 * box[0] / width}%`;
       image.style.top = `${-100 * box[1] / height}%`;
@@ -126,9 +137,21 @@ window.initializeQuickGrade = (data, draft, publish) => {
       picture.style.aspectRatio = '16 / 5';
       const empty = doc.createElement('div');
       empty.id = 'quick-grade-empty';
-      empty.textContent = row.uploaded ? 'The work image is still loading.' : 'This student’s work has not been uploaded yet.';
+      empty.textContent = preview
+        ? 'The answer key is still loading.'
+        : row.uploaded ? 'The work image is still loading.' : 'This student’s work has not been uploaded yet.';
       picture.appendChild(empty);
       if (source && !source.complete) source.addEventListener('load', render, {once:true});
+    }
+    if (preview) {
+      if (q.cropped) {
+        const toggle = doc.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = fullKey ? 'Show selected question' : 'Show full answer key';
+        toggle.addEventListener('click', () => {fullKey = !fullKey; render();});
+        scores.appendChild(toggle);
+      }
+      return;
     }
     const input = inputFor(studentIndex, questionIndex);
     if (row.name === 'Unmatched / Extra' || !input) {
@@ -168,14 +191,15 @@ window.initializeQuickGrade = (data, draft, publish) => {
   select.addEventListener('change', () => {
     if (select.value === '') return;
     questionIndex = Number(select.value);
-    studentIndex = 0;
+    studentIndex = answerImage ? -1 : 0;
+    fullKey = false;
     root.classList.add('open');
     render();
     byId('quick-grade-close').focus();
     select.value = '';
   });
   byId('quick-grade-close').addEventListener('click', close);
-  byId('quick-grade-prev').addEventListener('click', () => {studentIndex = Math.max(0, studentIndex - 1); render();});
+  byId('quick-grade-prev').addEventListener('click', () => {studentIndex = Math.max(answerImage ? -1 : 0, studentIndex - 1); render();});
   byId('quick-grade-next').addEventListener('click', () => {studentIndex = Math.min(data.rows.length - 1, studentIndex + 1); render();});
   root.addEventListener('click', event => {if (event.target === root) close();});
   doc.addEventListener('keydown', event => {

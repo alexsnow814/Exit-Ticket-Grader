@@ -13,7 +13,7 @@ import gspread
 from drive_batches import PDF_MIME, combine_pdfs, list_batches, list_children
 from grading_views import (
     completion_lists, indexed_pages, lesson_sort_key, planned_batches,
-    required_questions, unit_number,
+    required_questions, unit_number, missing_review_pages, changed_score_rows,
 )
 
 from grader import (
@@ -952,6 +952,7 @@ def page_student(scan_index, page_index, detected):
 scan_choice = None
 navigation_key = None
 navigation_pages = None
+unit_review = view_mode == "Unit summary"
 if view_mode == "By exit ticket":
     scan_choice = st.selectbox(
         "Exit ticket", range(len(scans)),
@@ -1005,7 +1006,7 @@ else:
     summary_tickets = [(index, scans[index]["name"]) for index in unit_indices]
     summary_tickets.sort(key=lambda item: lesson_sort_key(item[1]))
     st.subheader(f"Unit {selected_unit} grading summary")
-    missing_by_scan = {}
+    unmatched_by_scan = {}
     summary_rows = []
     try:
         matches_by_scan = prepare_scan_index(
@@ -1036,7 +1037,10 @@ else:
         )
         summary_still.append(still)
         summary_missing.append(missing)
-        missing_by_scan[index] = set([*still, *missing])
+        unmatched_by_scan[index] = sum(
+            page_student(index, match.page_index, match.student) is None
+            for match in matches_by_scan.get(scans[index]["id"], [])
+        )
         summary_rows.append({
             "Exit ticket": ticket_name,
             "Graded students": len(graded),
@@ -1052,29 +1056,33 @@ else:
         if missing:
             with st.expander(f"{row['Exit ticket']}: {len(missing)} missing uploads"):
                 st.write(", ".join(missing))
-    all_pages = indexed_pages(scans, matches_by_scan)
-    navigation_pages = [
-        (scan_index, page_index)
-        for scan_index, page_index, detected in all_pages
-        if scan_index in missing_by_scan
-        and (page_student(scan_index, page_index, detected) in missing_by_scan[scan_index]
-             or page_student(scan_index, page_index, detected) is None)
-    ]
-    navigation_pages.extend(
-        (index, placeholder_index(student, all_students))
-        for index in unit_indices
-        for student in expected_students
-        if student in missing_by_scan[index]
-        and not any(
-            page_student(index, match.page_index, match.student) == student
-            for match in matches_by_scan.get(scans[index]["id"], [])
-        )
+    # Keep the lesson selected after a save, including when its count reaches zero.
+    # Front/back tickets remain distinct because each has its own form and key.
+    row_by_index = dict(zip((index for index, _ in summary_tickets), summary_rows))
+    def lesson_label(index):
+        row = row_by_index[index]
+        label = (f"{row['Exit ticket']} · {row['Still to grade']} to grade"
+                 f" · {row['Missing (no upload)']} no upload")
+        if unmatched_by_scan[index]:
+            label += f" · {unmatched_by_scan[index]} unmatched"
+        return label
+
+    ready = [index for index, _ in summary_tickets
+             if row_by_index[index]["Still to grade"] or unmatched_by_scan[index]]
+    selection_options = [index for index, _ in summary_tickets]
+    scan_choice = st.selectbox(
+        "Lesson / exit ticket", selection_options,
+        index=selection_options.index(ready[0]) if ready else 0,
+        format_func=lesson_label, key=f"unit_lesson_{roster_scope}_{selected_unit}",
     )
-    navigation_key = f"unit_position_{roster_scope}_{selected_unit}"
-    st.caption("The review queue includes scanned pages with at least one missing grade, plus unmatched Extra pages. Students without a page appear in the lists above.")
-    if not navigation_pages:
-        st.success("There are no scanned pages with missing grades in this unit.")
-        st.stop()
+    include_missing_uploads = st.checkbox(
+        "Include students without uploaded work", value=False,
+        key=f"unit_include_missing_{roster_scope}_{selected_unit}",
+        help="Scanned work is shown by default. Turn this on to review missing-upload placeholders too.",
+    )
+    if st.session_state.pop("unit_batch_saved", False):
+        st.success("All edited grades in the selected lesson were saved and verified.")
+    st.caption("Review only this lesson's unfinished work, then save all grades together.")
 
 if navigation_pages is not None:
     navigation_position = min(st.session_state.get(navigation_key, 0), len(navigation_pages) - 1)
@@ -1123,13 +1131,24 @@ resolve_duplicate_pages_before_grading(
 )
 matches = st.session_state.matches
 visible_page_indices = st.session_state.visible_page_indices
+if unit_review:
+    required = required_questions(questions)
+    visible_page_indices = missing_review_pages(
+        visible_page_indices, st.session_state.page_students,
+        st.session_state.grades, expected_students, required,
+        include_missing_uploads=include_missing_uploads,
+    )
+    if not visible_page_indices:
+        st.success("No scanned work awaiting grades for this lesson." if not include_missing_uploads
+                   else "No unfinished work for this lesson.")
+        st.stop()
 if not visible_page_indices:
     st.warning(
         f"No pages were found for {roster_scope}. Choose All students to review "
         "pages matched to a different period."
     )
     st.stop()
-if view_mode == "By exit ticket":
+if view_mode == "By exit ticket" or unit_review:
     page_count = len(visible_page_indices)
     expected_students = st.session_state.expected_students
     expected_set = set(expected_students)
@@ -1145,7 +1164,11 @@ if view_mode == "By exit ticket":
     total_scan_pages = pdf_page_count(scan_bytes) if scan_bytes else 0
     key_bytes = download_file(answer_key["id"]) if answer_key else None
     key_page_count = pdf_page_count(key_bytes) if key_bytes else 0
-    st.caption(f"{page_count} student page(s) in this view, including work not uploaded yet. Both Save buttons commit all entries together.")
+    st.caption(
+        f"{page_count} page(s) in this review batch. Both Save buttons commit all entries together."
+        if unit_review else
+        f"{page_count} student page(s) in this view, including work not uploaded yet. Both Save buttons commit all entries together."
+    )
     with st.form(
         key=f"batch_grade_form_{scan['id']}_{roster_scope}",
         clear_on_submit=False,
@@ -1248,7 +1271,7 @@ if view_mode == "By exit ticket":
                         st.info("Assign a student and save once to grade this page.")
                     entered_by_page[item_page_index] = student_grades
         quick_draft = None
-        quick_batch = json.dumps([scan["id"], roster_scope])
+        quick_batch = json.dumps([scan["id"], roster_scope, view_mode])
         quick_acknowledged = st.session_state.setdefault("quick_grade_acknowledged", {})
         acknowledged = quick_acknowledged.get(quick_batch, {})
         if not st.session_state.manual_grading and st.session_state.questions:
@@ -1256,6 +1279,11 @@ if view_mode == "By exit ticket":
             boxes = question_boxes(key_bytes or scan_bytes, scan_name, question_ids)
             payload = {
                 "batch": quick_batch,
+                "answerKey": (
+                    "data:image/png;base64," + base64.b64encode(
+                        cached_render_page(key_bytes, 0)
+                    ).decode("ascii") if key_bytes and key_page_count else None
+                ),
                 "questions": [
                     {
                         "id": question_id,
@@ -1275,7 +1303,7 @@ if view_mode == "By exit ticket":
             }
             quick_draft = quick_grade_component(
                 payload=payload, acknowledged=acknowledged, default=None,
-                key=f"quick_grade_{scan['id']}_{roster_scope}",
+                key=f"quick_grade_{scan['id']}_{roster_scope}_{view_mode}",
             )
         save_bottom = st.form_submit_button(
             "Save all grades", type="primary", key=f"save_bottom_{scan['id']}"
@@ -1362,7 +1390,15 @@ if view_mode == "By exit ticket":
                     save_page_assignments(scan, {
                         page: proposed_assignments[page] for page in changed_pages
                     })
-                save_rows(score_rows, existing_only)
+                if unit_review:
+                    # A partial review must not change AE, blank, or previously
+                    # graded values elsewhere in the ticket. Only explicitly
+                    # edited question scores are committed.
+                    score_rows = changed_score_rows(
+                        score_rows, st.session_state.saved_grades, staged_grades
+                    )
+                if score_rows:
+                    save_rows(score_rows, existing_only)
             except Exception as exc:
                 st.error("The batch could not be fully saved. Your entries remain on screen; please try Save again.")
                 st.caption(f"Connection detail: {exc}")
@@ -1371,7 +1407,7 @@ if view_mode == "By exit ticket":
                     proposed_assignments, expected_students, all_students,
                 )
                 st.session_state.visible_page_indices = [
-                    index for index in visible_page_indices if is_uploaded_page(index)
+                    index for index in st.session_state.visible_page_indices if is_uploaded_page(index)
                 ] + [
                     placeholder_index(student, all_students)
                     for student in expected_students
@@ -1391,6 +1427,9 @@ if view_mode == "By exit ticket":
                 if quick_draft:
                     quick_acknowledged[quick_batch] = dict(quick_draft.get("entries", {}))
                 st.success("All grades in this exit ticket were saved and verified in the spreadsheet.")
+                if unit_review:
+                    st.session_state.unit_batch_saved = True
+                    st.rerun()
                 if changed_pages:
                     st.rerun()
 

@@ -88,3 +88,33 @@ def test_side_specific_keys_do_not_add_a_duplicate_base_ticket():
     batches = planned_batches([], questions, schedule, keys)
     assert len(batches) == 2
     assert all("Side" in batch["name"] for batch in batches)
+
+
+def test_missing_review_batches_keep_only_unfinished_scanned_work():
+    from grading_views import missing_review_pages
+    pages = [0, 1, 2, 3, 4, -1, -2]
+    assignments = {0: "Complete", 1: "Partial", 2: "New", 3: None,
+                   4: "Other period", -1: "Absent", -2: "Already graded absent"}
+    grades = {"Complete": {"Q1": 0, "Q2": 5},
+              "Partial": {"Q1": 0}, "Already graded absent": {"Q1": 5, "Q2": 5}}
+    expected = ["Complete", "Partial", "New", "Absent", "Already graded absent"]
+    assert missing_review_pages(pages, assignments, grades, expected, ["Q1", "Q2"]) == [1, 2, 3]
+    assert missing_review_pages(pages, assignments, grades, expected, ["Q1", "Q2"],
+                                include_missing_uploads=True) == [1, 2, 3, -1]
+    grades["Partial"]["Q2"] = 0
+    assert missing_review_pages(pages, assignments, grades, expected, ["Q1", "Q2"]) == [2, 3]
+
+
+def test_review_save_only_writes_explicit_changes():
+    from grading_views import changed_score_rows
+    from grader import build_score_rows
+    questions = pd.DataFrame([{"exit_ticket": "4.1 Exit Ticket", "question": "Q1",
+                              "standard": "Test", "possible_points": 5},
+                             {"exit_ticket": "4.1 Exit Ticket", "question": "Q2",
+                              "standard": "Test", "possible_points": 5,
+                              "save_to_exit_ticket": "4.0 Exit Ticket"}]).fillna("")
+    before = {"A": {"Q1": 3}, "B": {"Q1": 5, "Q2": 0}}
+    after = {"A": {"Q1": 3, "Q2": 0}, "B": {"Q1": 5, "Q2": 0}}
+    rows = build_score_rows(["A", "B", "Absent"], questions, after, "2026-12-01", {"Absent"})
+    changed = changed_score_rows(rows, before, after)
+    assert [(r[0], r[2], r[4], r[6]) for r in changed] == [("A", "4.0 Exit Ticket", "Q2", 0.0)]
